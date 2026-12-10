@@ -522,10 +522,10 @@ export class SolicitudRepository {
     const montoAgregado = valorCuota * cantidadNueva;
     const nuevoTotalAPagar = (solicitud.totalapagar || 0) + montoAgregado;
 
-    // Recalcular porcentaje
+    // Recalcular porcentaje y estado
     const { data: solActual } = await supabase
       .from("solicitud")
-      .select("totalabonado")
+      .select("totalabonado, estado")
       .eq("idsolicitud", idsolicitud)
       .single();
 
@@ -533,15 +533,20 @@ export class SolicitudRepository {
     const nuevoPorcentaje =
       nuevoTotalAPagar > 0 ? (totalAbonado * 100) / nuevoTotalAPagar : 0;
 
-    // Actualiza solicitud
+    // Actualiza solicitud (si estaba en estado 2=Pagada y ahora queda saldo pendiente, reactivar a 1=Activa)
     const nuevaCant = (solicitud.cantidadcuotas || 0) + cantidadNueva;
+    const updatePayload: Record<string, any> = {
+      cantidadcuotas: nuevaCant,
+      totalapagar: Math.round(nuevoTotalAPagar * 100) / 100,
+      porcentajepagado: Math.round(nuevoPorcentaje * 100) / 100,
+    };
+    if (solActual?.estado === 2 && totalAbonado < nuevoTotalAPagar - 0.01) {
+      updatePayload.estado = 1;
+    }
+
     const { error: errorUpdate } = await supabase
       .from("solicitud")
-      .update({
-        cantidadcuotas: nuevaCant,
-        totalapagar: Math.round(nuevoTotalAPagar * 100) / 100,
-        porcentajepagado: Math.round(nuevoPorcentaje * 100) / 100,
-      })
+      .update(updatePayload)
       .eq("idsolicitud", idsolicitud);
 
     if (errorUpdate) {
