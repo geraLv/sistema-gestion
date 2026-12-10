@@ -67,16 +67,16 @@ app.use(
 // Compression
 app.use(compression());
 
-// Global rate limiter
-app.use(globalLimiter);
-
-// CORS
+// CORS (must run before rate limiters so preflight OPTIONS and 429 responses include CORS headers)
 app.use(
     cors({
         origin: corsOrigin,
         credentials: true,
     }),
 );
+
+// Global rate limiter
+app.use(globalLimiter);
 
 // Body parsing
 app.use(cookieParser());

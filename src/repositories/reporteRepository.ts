@@ -87,27 +87,40 @@ export class ReporteRepository {
   ): Promise<ReciboCuotaData[]> {
     if (!idcuotas || idcuotas.length === 0) return [];
 
-    const { data, error } = await supabase
-      .from("cuotas")
-      .select(
-        `
-        idcuota, nrocuota, importe, vencimiento, estado, fecha,
-        solicitud:relasolicitud(
-          nrosolicitud, estado,
-          cliente:relacliente(appynom, dni, direccion, telefono, localidad:relalocalidad(nombre)),
-          producto:relaproducto(descripcion)
+    const chunkSize = 200;
+    let allRows: any[] = [];
+
+    for (let i = 0; i < idcuotas.length; i += chunkSize) {
+      const idChunk = idcuotas.slice(i, i + chunkSize);
+      const { data, error } = await supabase
+        .from("cuotas")
+        .select(
+          `
+          idcuota, nrocuota, importe, vencimiento, estado, fecha,
+          solicitud:relasolicitud(
+            nrosolicitud, estado,
+            cliente:relacliente(appynom, dni, direccion, telefono, localidad:relalocalidad(nombre)),
+            producto:relaproducto(descripcion)
+          )
+        `,
         )
-      `,
-      )
-      .in("idcuota", idcuotas)
-      .eq("estado", 2)
-      .order("nrocuota", { ascending: true });
-    if (error) {
-      console.error("Error fetching recibos multiples:", error.message);
-      return [];
+        .in("idcuota", idChunk)
+        .eq("estado", 2)
+        .order("nrocuota", { ascending: true });
+
+      if (error) {
+        console.error("Error fetching recibos multiples:", error.message);
+        return [];
+      }
+
+      if (data && data.length > 0) {
+        allRows = allRows.concat(data);
+      }
     }
 
-    return (data || [])
+    allRows.sort((a, b) => (a.nrocuota ?? 0) - (b.nrocuota ?? 0));
+
+    return allRows
       .map((row: any) => {
         const solicitud = Array.isArray(row.solicitud)
           ? row.solicitud[0]
@@ -245,7 +258,7 @@ export class ReporteRepository {
         `
         )
         .eq("estado", 0)
-        .eq("solicitud.estado", 1)
+        .in("solicitud.estado", [1, 2])
         .gte("vencimiento", primerDia)
         .lte("vencimiento", ultimoDia)
         .order("idcuota", { ascending: true })
@@ -316,7 +329,10 @@ export class ReporteRepository {
     mes: string,
     modo: "resumen" | "detalle" = "resumen",
   ): Promise<SolicitudReporteRow[]> {
-    const vencimientoMes = `${mes}-20`;
+    const [anio, mesNum] = mes.split("-").map(Number);
+    const ultimoDiaMes = new Date(anio, mesNum, 0).getDate();
+    const primerDia = `${mes}-01`;
+    const ultimoDia = `${mes}-${String(ultimoDiaMes).padStart(2, "0")}`;
 
     let allData: any[] = [];
     let from = 0;
@@ -335,7 +351,8 @@ export class ReporteRepository {
           )
         `,
         )
-        .eq("vencimiento", vencimientoMes)
+        .gte("vencimiento", primerDia)
+        .lte("vencimiento", ultimoDia)
         .order("idcuota", { ascending: true })
         .range(from, from + step - 1);
 
@@ -383,16 +400,23 @@ export class ReporteRepository {
       if (estado === "bajas") {
         return r.solicitudEstado === 0;
       }
+      const isActivaOPagada =
+        r.solicitudEstado === 1 || r.solicitudEstado === 2;
       if (estado === "impagas") {
-        return r.solicitudEstado === 1 && r.cuotaEstado === 0;
+        return isActivaOPagada && r.cuotaEstado === 0;
       }
-      return r.solicitudEstado === 1 && r.cuotaEstado === 2;
+      return isActivaOPagada && r.cuotaEstado === 2;
     });
 
-    // Mantener orden estable por nrosolicitud como en SQL original
-    base.sort((a, b) =>
-      String(a.solicitud ?? "").localeCompare(String(b.solicitud ?? "")),
-    );
+    // Orden numérico por nrosolicitud (fallback lexicográfico si no es numérico)
+    base.sort((a, b) => {
+      const numA = Number(a.solicitud);
+      const numB = Number(b.solicitud);
+      if (Number.isFinite(numA) && Number.isFinite(numB)) {
+        return numA - numB;
+      }
+      return String(a.solicitud ?? "").localeCompare(String(b.solicitud ?? ""));
+    });
 
     if (modo === "detalle") {
       return base.map((r) => ({
@@ -441,22 +465,37 @@ export class ReporteRepository {
 
       const sumBySolicitud = new Map<number, number>();
       if (solicitudIds.length > 0) {
-        const { data: cuotasPagadas, error: errPagadas } = await supabase
-          .from("cuotas")
-          .select("relasolicitud, importe")
-          .eq("estado", 2)
-          .in("relasolicitud", solicitudIds);
+        const chunkSize = 200;
+        for (let i = 0; i < solicitudIds.length; i += chunkSize) {
+          const idsChunk = solicitudIds.slice(i, i + chunkSize);
+          let chunkFrom = 0;
+          while (true) {
+            const { data: cuotasPagadas, error: errPagadas } = await supabase
+              .from("cuotas")
+              .select("relasolicitud, importe")
+              .eq("estado", 2)
+              .in("relasolicitud", idsChunk)
+              .order("idcuota", { ascending: true })
+              .range(chunkFrom, chunkFrom + step - 1);
 
-        if (errPagadas) {
-          throw new Error(
-            `Error al obtener cuotas pagadas: ${errPagadas.message}`,
-          );
-        }
+            if (errPagadas) {
+              throw new Error(
+                `Error al obtener cuotas pagadas: ${errPagadas.message}`,
+              );
+            }
 
-        for (const c of cuotasPagadas || []) {
-          const id = (c as any).relasolicitud as number;
-          const imp = (c as any).importe as number;
-          sumBySolicitud.set(id, (sumBySolicitud.get(id) || 0) + imp);
+            const paidRows = cuotasPagadas || [];
+            for (const c of paidRows) {
+              const id = (c as any).relasolicitud as number;
+              const imp = (c as any).importe as number;
+              sumBySolicitud.set(id, (sumBySolicitud.get(id) || 0) + imp);
+            }
+
+            if (paidRows.length < step) {
+              break;
+            }
+            chunkFrom += step;
+          }
         }
       }
 
