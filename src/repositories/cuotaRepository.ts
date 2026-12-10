@@ -350,11 +350,16 @@ export class CuotaRepository {
       .from("cuotas")
       .update(payload)
       .eq("idcuota", idcuota)
+      .neq("estado", 2)
       .select()
-      .single();
+      .maybeSingle();
 
     if (errorCuota) {
       throw new Error(`Error al actualizar cuota: ${errorCuota.message}`);
+    }
+
+    if (!cuotaActualizada) {
+      throw new Error("Esta cuota ya está pagada");
     }
 
     return cuotaActualizada as Cuota;

@@ -23,9 +23,16 @@ export const errorHandler = (
     res: Response,
     next: NextFunction
 ) => {
+    const isMulterError = err.name === 'MulterError';
+    const multerCode = isMulterError ? (err as any).code : undefined;
+
     // Default to 500 if not an AppError
-    const statusCode = err instanceof AppError ? err.statusCode : 500;
-    const isOperational = err instanceof AppError ? err.isOperational : false;
+    const statusCode = err instanceof AppError ? err.statusCode : isMulterError ? 400 : 500;
+    const isOperational = err instanceof AppError ? err.isOperational : isMulterError;
+    const clientMessage =
+        multerCode === 'LIMIT_FILE_SIZE'
+            ? 'El archivo supera el tamaño máximo permitido (10 MB)'
+            : err.message;
 
     // Log error with context
     const errorLog = {
@@ -71,7 +78,7 @@ export const errorHandler = (
 
     const errorResponse: any = {
         success: false,
-        error: err.message,
+        error: clientMessage,
         statusCode,
     };
 

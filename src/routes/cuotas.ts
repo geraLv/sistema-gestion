@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import { Router, Request, Response } from "express";
 import multer from "multer";
 import { CuotaService, AdelantoService } from "../services/cuotaService";
@@ -188,7 +189,8 @@ cuotasRouter.post(
       }
 
       const ext = "pdf";
-      const safeName = `cuota-${idcuota}-${Date.now()}.${ext}`;
+      const suffix = crypto.randomBytes(4).toString("hex");
+      const safeName = `cuota-${idcuota}-${Date.now()}-${suffix}.${ext}`;
       const path = `cuotas/${idcuota}/${safeName}`;
 
       const { error: uploadError } = await supabase.storage
@@ -197,7 +199,6 @@ cuotasRouter.post(
           contentType: file.mimetype,
           upsert: false,
         });
-      console.log("avel?", uploadError);
       if (uploadError) {
         return res.status(500).json({
           success: false,
@@ -209,15 +210,23 @@ cuotasRouter.post(
         .from("comprobantes")
         .getPublicUrl(path);
 
-      const created = await ComprobanteRepository.create({
-        idcuota,
-        archivo_path: path,
-        archivo_url: publicData.publicUrl,
-        archivo_nombre: file.originalname,
-        archivo_tipo: file.mimetype,
-        archivo_size: file.size,
-        created_by: (req as any).user?.iduser ?? null,
-      });
+      let created;
+      try {
+        created = await ComprobanteRepository.create({
+          idcuota,
+          archivo_path: path,
+          archivo_url: publicData.publicUrl,
+          archivo_nombre: file.originalname,
+          archivo_tipo: file.mimetype,
+          archivo_size: file.size,
+          created_by: (req as any).user?.iduser ?? null,
+        });
+      } catch (dbError) {
+        await supabase.storage.from("comprobantes").remove([path]).catch((cleanupErr) => {
+          console.error("Failed to cleanup uploaded comprobante:", cleanupErr);
+        });
+        throw dbError;
+      }
 
       try {
         await AuditService.log({
