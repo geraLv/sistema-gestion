@@ -237,7 +237,6 @@ export class ReporteRepository {
   ): Promise<ReciboCuotaData[]> {
     const [anio, mesNum] = mes.split("-").map(Number);
     const ultimoDiaMes = new Date(anio, mesNum, 0).getDate();
-    const primerDia = `${mes}-01`;
     const ultimoDia = `${mes}-${String(ultimoDiaMes).padStart(2, "0")}`;
 
     let allData: any[] = [];
@@ -245,6 +244,8 @@ export class ReporteRepository {
     const step = 1000;
 
     while (true) {
+      // Incluye todas las cuotas impagas con vencimiento hasta el mes elegido
+      // (deuda vencida de meses anteriores + cuotas del mes).
       let query = supabase
         .from("cuotas")
         .select(
@@ -259,7 +260,6 @@ export class ReporteRepository {
         )
         .eq("estado", 0)
         .in("solicitud.estado", [1, 2])
-        .gte("vencimiento", primerDia)
         .lte("vencimiento", ultimoDia)
         .order("idcuota", { ascending: true })
         .range(from, from + step - 1);
@@ -333,26 +333,38 @@ export class ReporteRepository {
     const ultimoDiaMes = new Date(anio, mesNum, 0).getDate();
     const primerDia = `${mes}-01`;
     const ultimoDia = `${mes}-${String(ultimoDiaMes).padStart(2, "0")}`;
+    const esImpagas = estado === "impagas";
+
+    const selectBase = `
+      idcuota, nrocuota, importe, vencimiento, estado, relasolicitud,
+      solicitud:relasolicitud${esImpagas ? "!inner" : ""}(
+        idsolicitud, nrosolicitud, estado,
+        cliente:relacliente(idcliente, appynom, telefono),
+        producto:relaproducto(descripcion)
+      )
+    `;
 
     let allData: any[] = [];
     let from = 0;
     const step = 1000;
 
     while (true) {
-      const { data, error } = await supabase
-        .from("cuotas")
-        .select(
-          `
-          idcuota, nrocuota, importe, vencimiento, estado, relasolicitud,
-          solicitud:relasolicitud(
-            idsolicitud, nrosolicitud, estado,
-            cliente:relacliente(appynom, telefono),
-            producto:relaproducto(descripcion)
-          )
-        `,
-        )
-        .gte("vencimiento", primerDia)
-        .lte("vencimiento", ultimoDia)
+      let query = supabase.from("cuotas").select(selectBase);
+
+      if (esImpagas) {
+        // Impagas: deuda acumulada, todas las cuotas impagas con vencimiento
+        // hasta el mes elegido (incluye vencidas de meses anteriores).
+        query = query
+          .eq("estado", 0)
+          .lte("vencimiento", ultimoDia)
+          .in("solicitud.estado", [1, 2]);
+      } else {
+        query = query
+          .gte("vencimiento", primerDia)
+          .lte("vencimiento", ultimoDia);
+      }
+
+      const { data, error } = await query
         .order("idcuota", { ascending: true })
         .range(from, from + step - 1);
 
@@ -386,6 +398,7 @@ export class ReporteRepository {
         idsolicitud: solicitud?.idsolicitud ?? row.relasolicitud ?? null,
         solicitud: solicitud?.nrosolicitud || "",
         solicitudEstado: solicitud?.estado ?? null,
+        idcliente: cliente?.idcliente ?? null,
         cliente: cliente?.appynom || "",
         telefono: cliente?.telefono || "",
         producto: producto?.descripcion || "",
@@ -517,10 +530,10 @@ export class ReporteRepository {
       return Array.from(map.values());
     }
 
-    // impagas: PHP agrupa por cliente sin agregación -> tomamos la primera fila por cliente
+    // impagas: agrupa por cliente (idcliente) sin agregación -> primera fila por cliente
     const map = new Map<string, SolicitudReporteRow>();
     for (const r of base) {
-      const key = r.cliente || "";
+      const key = String((r as any).idcliente ?? r.cliente ?? "");
       if (!map.has(key)) {
         map.set(key, {
           solicitud: r.solicitud,
